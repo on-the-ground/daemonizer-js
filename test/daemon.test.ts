@@ -1,5 +1,6 @@
 import { describe, it, expect } from "@jest/globals";
 import { getEventListeners } from "node:events";
+import { timeoutError, withTimeout } from "../src/abort";
 import { Daemon } from "../src/daemon";
 
 describe("Daemon", () => {
@@ -192,4 +193,61 @@ describe("Daemon", () => {
       expect(handled).toEqual([]);
     });
   }
+
+  describe("a timeout", () => {
+    const never = () => new Promise<void>(() => {});
+
+    for (const strictInterval of [false, true]) {
+      const mode = strictInterval ? "strict" : "not strict";
+
+      it(`of the handler's own work is its failure (${mode})`, async () => {
+        const seen: number[] = [];
+        const daemon = new Daemon<number, AbortSignal>(
+          new AbortController().signal,
+          async (signal, event) => {
+            seen.push(event);
+            if (event === 1) await withTimeout(never, 5, signal);
+          },
+          10,
+          1000,
+          strictInterval
+        );
+        daemon.tryPushEvent(1);
+        daemon.tryPushEvent(2);
+        await expect(daemon.done).rejects.toBe(timeoutError);
+        expect(seen).toEqual([1]);
+      });
+    }
+
+    it("of the loop with strictInterval goes on to the next event, also when the handler has its own", async () => {
+      const seen: number[] = [];
+      const daemon = new Daemon<number, AbortSignal>(
+        new AbortController().signal,
+        async (signal, event) => {
+          seen.push(event);
+          if (event === 1) await never();
+          if (event === 2) await withTimeout(never, 1000, signal);
+        },
+        10,
+        5,
+        true
+      );
+      for (const event of [1, 2, 3]) daemon.tryPushEvent(event);
+      const ended = expect(daemon.done).resolves.toBeUndefined();
+      await daemon.close();
+      await ended;
+      expect(seen).toEqual([1, 2, 3]);
+    });
+
+    it("that is the reason of its signal ends the daemon as an abort", async () => {
+      for (const strictInterval of [false, true]) {
+        const controller = new AbortController();
+        const daemon = new Daemon<number, AbortSignal>(controller.signal, never, 10, 1000, strictInterval);
+        daemon.tryPushEvent(1);
+        await new Promise((r) => setTimeout(r, 1));
+        controller.abort(timeoutError);
+        await expect(daemon.done).resolves.toBeUndefined();
+      }
+    });
+  });
 });

@@ -222,4 +222,24 @@ describe("PartitionedDaemon", () => {
     expect([daemon.tryPushEvent(0), daemon.tryPushEvent(1)]).toEqual([false, false]);
     expect(await daemon.pushEvent(0)).toBe(false);
   });
+
+  it("keeps reporting the first failure on done, whichever partition it came from", async () => {
+    const errors = [new Error("p0"), new Error("p1")];
+    const daemon = new PartitionedDaemon<number, AbortSignal>(
+      (index) =>
+        new Daemon<number, AbortSignal>(new AbortController().signal, async () => {
+          throw errors[index];
+        }),
+      2,
+      (event) => event
+    );
+    const done = daemon.done;
+    const first = expect(done).rejects.toBe(errors[1]);
+    daemon.tryPushEvent(1);
+    await first;
+    daemon.tryPushEvent(0);
+    await daemon.close();
+    expect(daemon.done).toBe(done);
+    await expect(daemon.done).rejects.toBe(errors[1]);
+  });
 });

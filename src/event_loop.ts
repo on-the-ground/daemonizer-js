@@ -57,19 +57,24 @@ export async function launchEventLoop<T, S extends SignalSource>(
 
       if (result.done) break;
 
+      // What the handler gets with strictInterval. Aborts when the time of the loop itself is up.
+      let limit: AbortSignal | undefined;
       try {
         await (strictInterval
           ? withTimeout(
-              (sigSrc) => handleEvent(sigSrc, result.value),
+              (sigSrc) => {
+                limit = signalFrom(sigSrc);
+                return handleEvent(sigSrc, result.value);
+              },
               loopIntervalMs,
               sigSrc
             )
           : withAbort(handleEvent(sigSrc, result.value), signal));
       } catch (err) {
-        if (err === timeoutError) {
-          // continue
-        } else if (isAbort(err)) {
+        if (isAbort(err)) {
           break loop; // Break the loop iff it is aborted from outside
+        } else if (limit?.aborted && err === timeoutError) {
+          // continue. Without the limit aborted, a timeout of the handler's own work escaped it.
         } else {
           throw err;
         }
