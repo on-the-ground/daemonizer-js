@@ -210,4 +210,16 @@ describe("PartitionedDaemon", () => {
       expect(unhandled).toEqual([]);
     });
   });
+
+  it("accepts nothing right after its partitions are aborted", async () => {
+    const controller = new AbortController();
+    const daemon = new PartitionedDaemon<number, AbortSignal>(
+      () => new Daemon(controller.signal, async () => {}),
+      2,
+      (event) => event
+    );
+    controller.abort();
+    expect([daemon.tryPushEvent(0), daemon.tryPushEvent(1)]).toEqual([false, false]);
+    expect(await daemon.pushEvent(0)).toBe(false);
+  });
 });
