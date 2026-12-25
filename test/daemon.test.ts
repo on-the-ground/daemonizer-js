@@ -1,4 +1,5 @@
 import { describe, it, expect } from "@jest/globals";
+import { getEventListeners } from "node:events";
 import { Daemon } from "../src/daemon";
 
 describe("Daemon", () => {
@@ -63,4 +64,90 @@ describe("Daemon", () => {
 
     expect(daemon.tryPushEvent(4)).toBe(false);
   });
+
+  it("settles the pushes that wait for room, and turns later ones away, after an abort", async () => {
+    const controller = new AbortController();
+    const stuck = () => new Promise<void>(() => {});
+    const daemon = new Daemon<number, AbortSignal>(controller.signal, stuck, 1);
+    expect(daemon.tryPushEvent(1)).toBe(true); // Being handled.
+    expect(daemon.tryPushEvent(2)).toBe(true); // In the buffer.
+    const waiting = daemon.pushEvent(3);
+    controller.abort();
+    expect(await waiting).toBe(false);
+    expect(await daemon.pushEvent(4)).toBe(false);
+    expect(daemon.tryPushEvent(5)).toBe(false);
+    await daemon.close();
+  });
+
+  it("lets nothing more in when it is aborted between two events", async () => {
+    const controller = new AbortController();
+    const seen: number[] = [];
+    const daemon = new Daemon<number, AbortSignal>(
+      controller.signal,
+      async (_signal, event) => {
+        seen.push(event);
+        setTimeout(() => controller.abort(), 0); // Fires while the loop yields.
+      },
+      1,
+      0
+    );
+    daemon.tryPushEvent(1);
+    daemon.tryPushEvent(2);
+    const waiting = daemon.pushEvent(3);
+    await daemon.tg.wait();
+    expect(daemon.eventStream.isClosed).toBe(true);
+    expect(daemon.tryPushEvent(4)).toBe(false);
+    expect(await waiting).toBe(false);
+    expect(seen).toEqual([1]);
+  });
+
+  it("gives up a push when its own signal aborts, and goes on", async () => {
+    const handled: number[] = [];
+    let release = () => {};
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const daemon = new Daemon<number, AbortSignal>(
+      new AbortController().signal,
+      async (_signal, event) => {
+        await released;
+        handled.push(event);
+      },
+      1
+    );
+    daemon.tryPushEvent(1);
+    daemon.tryPushEvent(2);
+    const controller = new AbortController();
+    const cancelled = daemon.pushEvent(3, { signal: controller.signal });
+    const kept = daemon.pushEvent(4);
+    controller.abort();
+    expect(await cancelled).toBe(false);
+    release();
+    expect(await kept).toBe(true);
+    await daemon.close();
+    expect(handled).toEqual([1, 2, 4]);
+  });
+
+  it("leaves no listener on its signal per event with strictInterval", async () => {
+    const controller = new AbortController();
+    const daemon = new Daemon<number, AbortSignal>(controller.signal, async () => {}, 10, 1000, true);
+    for (let i = 0; i < 50; i++) await daemon.pushEvent(i);
+    await daemon.close();
+    expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+  });
+
+  for (const when of ["before", "after"] as const) {
+    it(`accepts nothing right after an abort that came ${when} its creation`, async () => {
+      const controller = new AbortController();
+      const handled: number[] = [];
+      if (when === "before") controller.abort();
+      const daemon = new Daemon<number, AbortSignal>(controller.signal, async (_signal, event) => {
+        handled.push(event);
+      });
+      if (when === "after") controller.abort();
+
+      expect(daemon.tryPushEvent(1)).toBe(false); // Before the loop had a chance to end.
+      expect(await daemon.pushEvent(2)).toBe(false);
+      await daemon.tg.wait();
+      expect(handled).toEqual([]);
+    });
+  }
 });

@@ -1,3 +1,4 @@
+import { PushOptions } from "./bounded_queue";
 import { Daemon } from "./daemon";
 import { SignalSource } from "./abort";
 import { nanoid } from "nanoid";
@@ -46,12 +47,14 @@ export class PartitionedDaemon<E, S extends SignalSource> {
 
   /** * Pushes an event to the partition determined by the key extractor,
    * waiting if that partition's queue is full.
-   * Returns true if the event was successfully pushed, false if that partition is closed.
+   * Returns true if the event was successfully pushed, false if that partition is closed
+   * or its loop has ended, or if `options.signal` aborts while the event waits for room.
    *
    * @param event - The event to push.
+   * @param options.signal - Gives up waiting for room. Has no effect on an event already pushed.
    */
-  pushEvent = async (event: E): Promise<boolean> => {
-    return this.partitionFor(event).pushEvent(event);
+  pushEvent = async (event: E, options?: PushOptions): Promise<boolean> => {
+    return this.partitionFor(event).pushEvent(event, options);
   };
 
   /** * Pushes an event to the partition determined by the key extractor without waiting.

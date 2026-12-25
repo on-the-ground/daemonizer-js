@@ -1,4 +1,5 @@
 import { describe, it, expect } from "@jest/globals";
+import { getEventListeners } from "node:events";
 import { signalFrom, timeoutError, withAbort, withTimeout } from "../src/abort";
 
 const customException = new DOMException("haha", "haha");
@@ -82,3 +83,29 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
     }
   });
 }
+
+describe("withTimeout with an external signal", () => {
+  it("lets go of it once the callback settles, whichever way", async () => {
+    const controller = new AbortController();
+    await withTimeout(async () => "ok", 1000, controller.signal);
+    await withTimeout(() => Promise.reject(new Error("boom")), 1000, controller.signal).catch(() => {});
+    await withTimeout(() => new Promise(() => {}), 1, controller.signal).catch(() => {});
+    expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+  });
+
+  it("still passes its abort on while the callback runs", async () => {
+    const controller = new AbortController();
+    let inner!: AbortSignal;
+    const result = withTimeout(
+      (signal) => {
+        inner = signalFrom(signal);
+        return new Promise(() => {});
+      },
+      1000,
+      controller.signal
+    );
+    controller.abort(customException);
+    await expect(result).rejects.toBe(customException);
+    expect(inner.reason).toBe(customException);
+  });
+});

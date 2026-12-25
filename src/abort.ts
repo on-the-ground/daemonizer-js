@@ -53,16 +53,18 @@ export function isSignalSource(sigSrc: unknown): sigSrc is SignalSource {
  *
  * @param signal - An `AbortSignal` to merge in (e.g. from timeout or internal controller).
  * @param sigSrc - An existing signal or signal-carrying object to merge with.
+ * @param until - Once it aborts, the merged signal stops following the others and holds no listener on them.
  * @returns A new `SignalSource` of the same type as `sigSrc` with merged cancellation behavior.
  */
 export function mergeAbortSignal<S extends SignalSource>(
   signal: AbortSignal,
-  sigSrc: S
+  sigSrc: S,
+  until?: AbortSignal
 ): S {
   if (sigSrc instanceof AbortSignal) {
-    return mergeAbortSignals([sigSrc, signal]) as S;
+    return mergeAbortSignals([sigSrc, signal], until) as S;
   }
-  const mergedSignal = mergeAbortSignals([sigSrc[SIGNAL_KEY], signal]);
+  const mergedSignal = mergeAbortSignals([sigSrc[SIGNAL_KEY], signal], until);
   const newSigSrc = Object.create(sigSrc);
   newSigSrc[SIGNAL_KEY] = mergedSignal;
   return newSigSrc as S;
@@ -128,6 +130,7 @@ export const withAbort = <T>(
  * @param timeout - Timeout in milliseconds after which the operation will be aborted.
  * @param extSigSrc - Optional `AbortSignal` to combine with the timeout signal.
  *                         Abortion from either will cancel the operation.
+ *                         The signal the callback gets follows it only until the callback settles.
  * @returns A `Promise<T>` that resolves if the callback completes within time,
  *          or rejects with `timeoutError` or the external signal's reason.
  */
@@ -137,6 +140,8 @@ export const withTimeout = async <T, S extends SignalSource>(
   extSigSrc?: S
 ): Promise<T> => {
   const timeoutController = new AbortController();
+  // Lets go of the external signal, which may outlive many calls.
+  const settled = new AbortController();
   const timeoutId = setTimeout(() => {
     timeoutController.abort(timeoutError);
   }, timeout);
@@ -148,14 +153,22 @@ export const withTimeout = async <T, S extends SignalSource>(
         timeoutController.signal
       );
     }
-    const newSigSrc = mergeAbortSignal(timeoutController.signal, extSigSrc);
+    const newSigSrc = mergeAbortSignal(
+      timeoutController.signal,
+      extSigSrc,
+      settled.signal
+    );
     return await withAbort(callback(newSigSrc), signalFrom(newSigSrc));
   } finally {
     clearTimeout(timeoutId);
+    settled.abort();
   }
 };
 
-function mergeAbortSignals(signals: AbortSignal[]): AbortSignal {
+function mergeAbortSignals(
+  signals: AbortSignal[],
+  until?: AbortSignal
+): AbortSignal {
   const controller = new AbortController();
 
   const onAbort = () => {
@@ -178,7 +191,7 @@ function mergeAbortSignals(signals: AbortSignal[]): AbortSignal {
       }
       return controller.signal;
     }
-    signal.addEventListener("abort", onAbort);
+    signal.addEventListener("abort", onAbort, { signal: until });
   }
 
   return controller.signal;

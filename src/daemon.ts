@@ -1,7 +1,7 @@
 import { launchEventLoop } from "./event_loop";
-import { BoundedQueue } from "./bounded_queue";
+import { BoundedQueue, PushOptions } from "./bounded_queue";
 import { TaskGroup } from "./task_group";
-import { isSignalSource, SignalSource } from "./abort";
+import { isSignalSource, signalFrom, SignalSource } from "./abort";
 import { nanoid } from "nanoid";
 
 /** * Daemon is a utility class that manages an event loop processing events
@@ -27,6 +27,7 @@ export class Daemon<E, S extends SignalSource> {
   readonly id = nanoid();
   readonly tg: TaskGroup;
   readonly eventStream: BoundedQueue<E>;
+  private readonly signal: AbortSignal;
   constructor(
     signalSource: S,
     handleEvent: (signalSource: S, event: E) => Promise<void>,
@@ -38,7 +39,9 @@ export class Daemon<E, S extends SignalSource> {
     const tg = new TaskGroup();
     const eventStream = new BoundedQueue<E>(bufferSize);
     // launchEventLoop is intentionally fire-and-forget.
-    // The lifecycle is tracked via the provided TaskGroup.
+    // The lifecycle is tracked via the provided TaskGroup, which also covers closing the queue:
+    // nobody takes events any more by then, so nobody may push one or wait to.
+    tg.add(1);
     launchEventLoop(
       signalSource,
       tg,
@@ -46,7 +49,11 @@ export class Daemon<E, S extends SignalSource> {
       handleEvent,
       loopIntervalMs,
       strictInterval
-    );
+    ).finally(() => {
+      eventStream.close();
+      tg.done();
+    });
+    this.signal = signalFrom(signalSource);
     this.eventStream = eventStream;
     this.tg = tg;
   }
@@ -61,20 +68,26 @@ export class Daemon<E, S extends SignalSource> {
   };
 
   /** * Pushes an event to the event stream.
-   * Returns true if the event was successfully pushed, false if the event handler is closed.
+   * Returns true if the event was successfully pushed, false if the event handler is closed
+   * or aborted or its loop has ended, or if `options.signal` aborts while the event waits for room.
    *
    * @param event - The event to push to the event stream.
+   * @param options.signal - Gives up waiting for room. Has no effect on an event already pushed.
    */
-  pushEvent = async (event: E): Promise<boolean> => {
-    return this.eventStream.push(event);
+  pushEvent = async (event: E, options?: PushOptions): Promise<boolean> => {
+    // The queue closes a moment after an abort. Until then, nothing it takes would be handled.
+    if (this.signal.aborted) return false;
+    return this.eventStream.push(event, options);
   };
 
   /** * Pushes an event to the event stream without waiting.
-   * Returns true if the event was successfully pushed, false if the queue is full or closed.
+   * Returns true if the event was successfully pushed, false if the queue is full or closed
+   * or the event handler is aborted.
    *
    * @param event - The event to push to the event stream.
    */
   tryPushEvent = (event: E): boolean => {
+    if (this.signal.aborted) return false;
     return this.eventStream.tryPush(event);
   };
 }
