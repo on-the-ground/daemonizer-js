@@ -9,9 +9,9 @@ Daemonizer helps you manage long-running async event loops, safely respond to ca
 ## 🚀 Installation
 
 ```bash
-yarn add daemonizer
+yarn add @on-the-ground/daemonizer
 # or
-npm install daemonizer
+npm install @on-the-ground/daemonizer
 ```
 
 ---
@@ -80,7 +80,7 @@ Open your browser console and watch `tick:` messages stream in real time!
 ```ts
 import { Daemon } from "@on-the-ground/daemonizer";
 
-const daemon = new Daemon(signal, async (msg) => {
+const daemon = new Daemon(signal, async (_signal, msg) => {
   // Your background task handler
   console.log("received:", msg);
 });
@@ -97,6 +97,20 @@ await daemon.pushEvent({ type: "log", content: "hello" }, { signal: AbortSignal.
 // Gracefully shut down when you're done
 await daemon.close();
 ```
+
+#### Options
+
+The arguments after the handler are optional:
+
+```ts
+new Daemon(signal, handleEvent, bufferSize, loopIntervalMs, strictInterval);
+```
+
+- `bufferSize` (default `10`) – how many events may wait in the queue.
+- `loopIntervalMs` (default `8`) – how long the loop may go on before it yields to other macro tasks.
+- `strictInterval` (default `false`) – if `true`, `loopIntervalMs` is also a time limit for each event.
+  When it runs out, the signal passed to the handler aborts and the loop goes on to the next event.
+  The handler has to respect that signal, or its work goes on in the background.
 
 #### When the handler fails
 
@@ -138,11 +152,13 @@ factory runs fresh for each index, each call can close over its own local state.
 ```ts
 import { Daemon, PartitionedDaemon } from "@on-the-ground/daemonizer";
 
+type UserEvent = { userId: number; type: string; content: string };
+
 // Each partition owns an independent instance — they never see each other's state.
 const daemon = new PartitionedDaemon(
   () => {
-    const store = new Map<number, unknown>();
-    return new Daemon(signal, async (_signal, event) => {
+    const store = new Map<number, UserEvent>();
+    return new Daemon<UserEvent, AbortSignal>(signal, async (_signal, event) => {
       store.set(event.userId, event);
       console.log("received:", event);
     }, 10 /* bufferSize */);
@@ -162,7 +178,7 @@ index and returns the same shape every time:
 
 ```ts
 const daemon = new PartitionedDaemon(
-  () => new Daemon(signal, handleEvent, 10),
+  () => new Daemon<UserEvent, AbortSignal>(signal, handleEvent, 10),
   4,
   (event) => event.userId
 );
@@ -178,7 +194,7 @@ const daemon = new PartitionedDaemon(
 
 ### 🧰 Low-level Tools (also exported)
 
-### `launchEventLoop(signal, taskGroup, events, handler)`
+### `launchEventLoop(signal, taskGroup, events, handler, loopIntervalMs?, strictInterval?)`
 
 Runs a long-lived, abortable event loop over an `AsyncIterable`.  
 Automatically yields to the macro task queue to prevent starvation.
@@ -187,7 +203,7 @@ Automatically yields to the macro task queue to prevent starvation.
 
 Tracks the lifecycle of multiple concurrent async tasks.
 
-- `add(n = 1)`
+- `add(n)`
 - `done()`
 - `wait(): Promise<void>`
 
@@ -199,23 +215,32 @@ Yields only if enough time has passed since the last yield.
 
 A fixed-capacity async queue. Backpressure-aware and safe for multiple consumers.
 
+### `withAbort(promise, signal)`
+
+Waits for a promise, or rejects with the signal's reason as soon as it aborts.
+
+### `withTimeout(callback, timeoutMs, signal?)`
+
+Runs `callback` with a signal that aborts when the time is up or when the given signal aborts.
+Rejects with `timeoutError` when the time is up.
+
 ---
 
 ## 🌐 Compatibility
 
 Daemonizer is fully compatible with:
 
-- ✅ Node.js (v16+)
+- ✅ Node.js (v18+)
 - ✅ Modern browsers (via bundlers like Vite, Webpack, etc.)
 
-No external runtime dependencies.
+Its only runtime dependencies are `nanoid` and `tslib`.
 
 ---
 
 ## 📜 License
 
 MIT © 2025 Joohyung Park  
-[github.com/on-the-ground/daemonizer](https://github.com/on-the-ground/daemonizer)
+[github.com/on-the-ground/daemonizer-js](https://github.com/on-the-ground/daemonizer-js)
 
 ---
 
