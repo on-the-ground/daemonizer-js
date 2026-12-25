@@ -36,9 +36,9 @@ export async function launchEventLoop<T, S extends SignalSource>(
   const yieldScheduler = new MacroTaskYielder(loopIntervalMs);
   const iterator = eventStream[Symbol.asyncIterator]();
   const signal = signalFrom(sigSrc);
-  // abort() takes any reason, so an AbortError alone does not cover every abort.
+  // abort() takes any reason, NaN included, so an AbortError alone does not cover every abort.
   const isAbort = (err: unknown) =>
-    (signal.aborted && err === signal.reason) ||
+    (signal.aborted && Object.is(err, signal.reason)) ||
     (err instanceof DOMException && err.name === "AbortError");
 
   taskGroup.add(1);

@@ -62,6 +62,7 @@ describe("launchEventLoop", () => {
       ["the default", undefined],
       ["an Error", new Error("shutting down")],
       ["a string", "shutting down"],
+      ["NaN", NaN],
       // What AbortSignal.timeout() aborts with.
       ["a TimeoutError", new DOMException("The operation timed out.", "TimeoutError")],
     ];
