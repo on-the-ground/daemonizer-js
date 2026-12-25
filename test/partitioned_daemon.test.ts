@@ -153,7 +153,7 @@ describe("PartitionedDaemon", () => {
     expect(daemon.tryPushEvent(0)).toBe(true); // Being handled.
     expect(daemon.tryPushEvent(2)).toBe(true); // In the buffer.
     const controller = new AbortController();
-    const waiting = daemon.pushEvent(4, controller.signal);
+    const waiting = daemon.pushEvent(4, { signal: controller.signal });
     controller.abort();
     expect(await waiting).toBe(false);
   });

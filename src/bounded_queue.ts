@@ -6,6 +6,11 @@ export class ErrZeroCapacity extends Error {
 }
 export const errZeroCapacity = new ErrZeroCapacity();
 
+export type PushOptions = {
+  /** Gives up waiting for room when it aborts. */
+  signal?: AbortSignal;
+};
+
 /** * A bounded queue that allows asynchronous producers and consumers to interact.
  * It supports pushing items, closing the queue, and iterating over the items.
  * If the queue is full, producers will wait until space is available or fail fast.
@@ -19,6 +24,7 @@ export class BoundedQueue<T> implements AsyncIterable<T> {
   // Oldest first. Producers only wait while the buffer is full, so a value never gets ahead of theirs.
   private readonly waitingProducers = new Set<{
     value: T;
+    signal?: AbortSignal;
     resolve: (accepted: boolean) => void;
   }>();
   private closed = false;
@@ -51,12 +57,13 @@ export class BoundedQueue<T> implements AsyncIterable<T> {
   };
 
   /** * Pushes a value into the queue, waiting if necessary until space is available.
-   * Returns true if successful, false if the queue is closed or `signal` aborts first.
+   * Returns true if successful, false if the queue is closed or `options.signal` aborts first.
    *
-   * @param signal - Gives up the wait: the value leaves the line at once and the queue keeps no
-   *   reference to it. Has no effect on a value already in the queue.
+   * When the signal aborts, the value leaves the line at once and the queue keeps no reference to
+   * it. A value already in the queue is not affected.
    */
-  push = async (value: T, signal?: AbortSignal): Promise<boolean> => {
+  push = async (value: T, options?: PushOptions): Promise<boolean> => {
+    const signal = options?.signal;
     if (this.closed || signal?.aborted) return false;
     if (this.tryPushInternal(value)) return true;
     return new Promise<boolean>((settle) => {
@@ -66,13 +73,15 @@ export class BoundedQueue<T> implements AsyncIterable<T> {
       };
       const producer = {
         value,
+        signal,
         resolve: (accepted: boolean) => {
           signal?.removeEventListener("abort", giveUp);
           settle(accepted);
         },
       };
-      this.waitingProducers.add(producer);
+      // Before joining the line, so that a bad signal rejects this push and leaves the queue as it was.
       signal?.addEventListener("abort", giveUp, { once: true });
+      this.waitingProducers.add(producer);
     });
   };
 
@@ -97,11 +106,13 @@ export class BoundedQueue<T> implements AsyncIterable<T> {
     if (this.buffer.length > 0) {
       const value = this.buffer.shift()!;
       // Fill the room at once. Waking the producer to push again would let others in first.
-      const [producer] = this.waitingProducers;
-      if (producer) {
+      for (const producer of this.waitingProducers) {
         this.waitingProducers.delete(producer);
-        this.buffer.push(producer.value);
-        producer.resolve(true);
+        // Its signal may have aborted without its own listener having run yet.
+        const accepted = !producer.signal?.aborted;
+        if (accepted) this.buffer.push(producer.value);
+        producer.resolve(accepted);
+        if (accepted) break;
       }
       return Promise.resolve({ value, done: false });
     }

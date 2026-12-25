@@ -44,7 +44,9 @@ export async function launchEventLoop<T, S extends SignalSource>(
   taskGroup.add(1);
 
   try {
-    loop: while (true) {
+    // Checked before taking an event: an abort while yielding must not let one more out of the queue,
+    // which would let a waiting producer in.
+    loop: while (!signal.aborted) {
       let result: IteratorResult<T>;
       try {
         result = await withAbort(iterator.next(), signal);

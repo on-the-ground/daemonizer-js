@@ -79,6 +79,28 @@ describe("Daemon", () => {
     await daemon.close();
   });
 
+  it("lets nothing more in when it is aborted between two events", async () => {
+    const controller = new AbortController();
+    const seen: number[] = [];
+    const daemon = new Daemon<number, AbortSignal>(
+      controller.signal,
+      async (_signal, event) => {
+        seen.push(event);
+        setTimeout(() => controller.abort(), 0); // Fires while the loop yields.
+      },
+      1,
+      0
+    );
+    daemon.tryPushEvent(1);
+    daemon.tryPushEvent(2);
+    const waiting = daemon.pushEvent(3);
+    await daemon.tg.wait();
+    expect(daemon.eventStream.isClosed).toBe(true);
+    expect(daemon.tryPushEvent(4)).toBe(false);
+    expect(await waiting).toBe(false);
+    expect(seen).toEqual([1]);
+  });
+
   it("gives up a push when its own signal aborts, and goes on", async () => {
     const handled: number[] = [];
     let release = () => {};
@@ -94,7 +116,7 @@ describe("Daemon", () => {
     daemon.tryPushEvent(1);
     daemon.tryPushEvent(2);
     const controller = new AbortController();
-    const cancelled = daemon.pushEvent(3, controller.signal);
+    const cancelled = daemon.pushEvent(3, { signal: controller.signal });
     const kept = daemon.pushEvent(4);
     controller.abort();
     expect(await cancelled).toBe(false);

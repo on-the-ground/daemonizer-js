@@ -93,14 +93,21 @@ describe("BoundedQueue", () => {
     expect((await queue.next()).done).toBe(true);
   });
 
+  it("can be handed to map, whose index is no option", async () => {
+    const queue = new BoundedQueue<number>(1);
+    const pushes = [1, 2, 3].map(queue.push as (value: number) => Promise<boolean>);
+    for (const value of [1, 2, 3]) expect((await queue.next()).value).toBe(value);
+    expect(await Promise.all(pushes)).toEqual([true, true, true]);
+  });
+
   describe("push with a signal", () => {
     it("leaves the line on abort, and keeps the order of the others", async () => {
       const queue = new BoundedQueue<string>(1);
       queue.tryPush("a");
       const controller = new AbortController();
       const first = queue.push("b");
-      const cancelled = queue.push("cancelled", controller.signal);
-      const last = queue.push("c", new AbortController().signal);
+      const cancelled = queue.push("cancelled", { signal: controller.signal });
+      const last = queue.push("c", { signal: new AbortController().signal });
       controller.abort();
       expect(await cancelled).toBe(false);
 
@@ -110,16 +117,48 @@ describe("BoundedQueue", () => {
       expect(queue.isEmpty).toBe(true);
     });
 
+    it("never lets a value in after its abort, even if room is made before its listener runs", async () => {
+      const queue = new BoundedQueue<string>(1);
+      queue.tryPush("a");
+      const controller = new AbortController();
+      // Registered first, so it runs before the listener of the queue.
+      let taken: Promise<IteratorResult<string>>;
+      controller.signal.addEventListener("abort", () => (taken = queue.next()));
+      const cancelled = ["b", "c"].map((value) => queue.push(value, { signal: controller.signal }));
+      const kept = [queue.push("d"), queue.push("e")];
+      controller.abort();
+
+      expect((await taken!).value).toBe("a");
+      expect(await Promise.all(cancelled)).toEqual([false, false]);
+      expect((await queue.next()).value).toBe("d");
+      expect((await queue.next()).value).toBe("e");
+      expect(await Promise.all(kept)).toEqual([true, true]);
+      expect(queue.isEmpty).toBe(true);
+    });
+
+    it("leaves the queue as it was when the signal is not one", async () => {
+      const queue = new BoundedQueue<string>(1);
+      queue.tryPush("a");
+      const bad = queue.push("bad", { signal: 1 as unknown as AbortSignal });
+      await expect(bad).rejects.toThrow(TypeError);
+      const waiting = [queue.push("b"), queue.push("c")];
+      expect((await queue.next()).value).toBe("a");
+      queue.close();
+      expect(await Promise.all(waiting)).toEqual([true, false]);
+      expect((await queue.next()).value).toBe("b");
+      expect((await queue.next()).done).toBe(true);
+    });
+
     it("refuses at once if the signal has already aborted, even with room", async () => {
       const queue = new BoundedQueue<string>(1);
-      expect(await queue.push("a", AbortSignal.abort())).toBe(false);
+      expect(await queue.push("a", { signal: AbortSignal.abort() })).toBe(false);
       expect(queue.isEmpty).toBe(true);
     });
 
     it("leaves a value alone once it is in the queue, and stops listening", async () => {
       const queue = new BoundedQueue<string>(1);
       const controller = new AbortController();
-      const pushes = ["a", "b"].map((value) => queue.push(value, controller.signal));
+      const pushes = ["a", "b"].map((value) => queue.push(value, { signal: controller.signal }));
       expect((await queue.next()).value).toBe("a");
       expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
       controller.abort();
@@ -131,7 +170,7 @@ describe("BoundedQueue", () => {
       const queue = new BoundedQueue<string>(1);
       const controller = new AbortController();
       queue.tryPush("a");
-      const waiting = queue.push("b", controller.signal);
+      const waiting = queue.push("b", { signal: controller.signal });
       queue.close();
       expect(await waiting).toBe(false);
       expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
