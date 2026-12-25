@@ -98,6 +98,24 @@ await daemon.pushEvent({ type: "log", content: "hello" }, { signal: AbortSignal.
 await daemon.close();
 ```
 
+#### When the handler fails
+
+An error thrown by the handler ends the daemon: events still in the queue are not handled, and
+later pushes return `false`. `daemon.done` tells the owner. It resolves after `close()` or an
+abort, and rejects with the handler's error:
+
+```ts
+const daemon = new Daemon(signal, handleEvent);
+daemon.done.catch((err) => {
+  console.error("daemon failed", err); // Restart it, or shut down.
+});
+```
+
+Attach the handler right after creating the daemon. A failure that nobody observes is an
+unhandled rejection, which ends a Node.js process by default. To keep the daemon going after a
+failed event, catch the error inside the handler. Do so for an `AbortError` of the handler's own
+as well, such as from a `fetch` it cancelled: it ends the daemon like an abort, and `done` resolves.
+
 #### ✅ Features
 
 - Runs background tasks with structured concurrency
@@ -152,7 +170,7 @@ const daemon = new PartitionedDaemon(
 #### ✅ Features
 
 - Per-key ordering, cross-partition parallelism
-- Same `pushEvent` / `tryPushEvent` / `close` surface as `Daemon`
+- Same `pushEvent` / `tryPushEvent` / `close` / `done` surface as `Daemon`. `done` rejects as soon as one partition fails, while the others go on
 - Owns every partition it builds via `partitionFactory`, so per-partition local state is just a closure away and lifecycle (`close()`) stays unambiguous
 
 ---

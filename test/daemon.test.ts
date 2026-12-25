@@ -133,4 +133,46 @@ describe("Daemon", () => {
     await daemon.close();
     expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
   });
+
+  describe("done", () => {
+    it("resolves once the events in the queue are handled after close", async () => {
+      const handled: number[] = [];
+      const daemon = new Daemon<number, AbortSignal>(new AbortController().signal, async (_signal, event) => {
+        handled.push(event);
+      });
+      const ended = daemon.done.then(() => handled.slice());
+      for (const event of [1, 2, 3]) daemon.tryPushEvent(event);
+      void daemon.close();
+      expect(await ended).toEqual([1, 2, 3]);
+    });
+
+    it("resolves on abort, whatever the reason, even if the handler is stuck", async () => {
+      const controller = new AbortController();
+      const daemon = new Daemon<number, AbortSignal>(controller.signal, () => new Promise<void>(() => {}));
+      daemon.tryPushEvent(1);
+      controller.abort(new Error("shutting down"));
+      await expect(daemon.done).resolves.toBeUndefined();
+    });
+
+    it("rejects with the handler's error once nothing more is accepted, and close still resolves", async () => {
+      const handled: number[] = [];
+      const error = new Error("boom");
+      const daemon = new Daemon<number, AbortSignal>(
+        new AbortController().signal,
+        async (_signal, event) => {
+          handled.push(event);
+          throw error;
+        },
+        1
+      );
+      daemon.tryPushEvent(1);
+      daemon.tryPushEvent(2);
+      const waiting = daemon.pushEvent(3);
+      await expect(daemon.done).rejects.toBe(error);
+      expect(daemon.tryPushEvent(4)).toBe(false);
+      expect(await waiting).toBe(false);
+      await expect(daemon.close()).resolves.toBeUndefined();
+      expect(handled).toEqual([1]);
+    });
+  });
 });

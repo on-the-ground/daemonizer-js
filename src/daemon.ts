@@ -27,6 +27,14 @@ export class Daemon<E, S extends SignalSource> {
   readonly id = nanoid();
   readonly tg: TaskGroup;
   readonly eventStream: BoundedQueue<E>;
+  /** * Settles when the event loop has ended and the daemon accepts no more events: resolves after
+   * `close()` or an abort, rejects with the error that the handler threw. An `AbortError` ends the
+   * loop as an abort does, also when it comes from the handler's own work.
+   *
+   * Attach a handler right after creating the daemon. A failure that nobody observes is an
+   * unhandled rejection, so that it does not go unnoticed.
+   */
+  readonly done: Promise<void>;
   constructor(
     signalSource: S,
     handleEvent: (signalSource: S, event: E) => Promise<void>,
@@ -37,11 +45,11 @@ export class Daemon<E, S extends SignalSource> {
     if (!isSignalSource(signalSource)) throw new Error("invalid signalSource");
     const tg = new TaskGroup();
     const eventStream = new BoundedQueue<E>(bufferSize);
-    // launchEventLoop is intentionally fire-and-forget.
+    // The constructor does not wait for the loop. How it ends is for the owner to observe on `done`.
     // The lifecycle is tracked via the provided TaskGroup, which also covers closing the queue:
     // nobody takes events any more by then, so nobody may push one or wait to.
     tg.add(1);
-    launchEventLoop(
+    this.done = launchEventLoop(
       signalSource,
       tg,
       eventStream,
@@ -58,6 +66,7 @@ export class Daemon<E, S extends SignalSource> {
 
   /** * Closes the event handler, stopping it from accepting new events.
    * It waits for the event loop to finish processing all events before resolving.
+   * It also resolves if the loop ended with an error, which only `done` tells.
    */
   close = async () => {
     this.eventStream.close();
