@@ -90,7 +90,10 @@ export const withAbort = <T>(
   signal?: AbortSignal
 ): Promise<T> => {
   if (!signal) return promise;
-  if (signal.aborted) return Promise.reject(signal.reason);
+  if (signal.aborted) {
+    promise.catch(() => {}); // Abandoned, as below, so a later failure is nobody's to handle.
+    return Promise.reject(signal.reason);
+  }
 
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => reject(signal.reason);

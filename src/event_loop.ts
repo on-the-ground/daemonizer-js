@@ -35,6 +35,11 @@ export async function launchEventLoop<T, S extends SignalSource>(
 ): Promise<void> {
   const yieldScheduler = new MacroTaskYielder(loopIntervalMs);
   const iterator = eventStream[Symbol.asyncIterator]();
+  const signal = signalFrom(sigSrc);
+  // abort() takes any reason, NaN included, so an AbortError alone does not cover every abort.
+  const isAbort = (err: unknown) =>
+    (signal.aborted && Object.is(err, signal.reason)) ||
+    (err instanceof DOMException && err.name === "AbortError");
 
   taskGroup.add(1);
 
@@ -42,9 +47,9 @@ export async function launchEventLoop<T, S extends SignalSource>(
     loop: while (true) {
       let result: IteratorResult<T>;
       try {
-        result = await withAbort(iterator.next(), signalFrom(sigSrc));
+        result = await withAbort(iterator.next(), signal);
       } catch (err) {
-        if (err instanceof DOMException && err.name === "AbortError") break;
+        if (isAbort(err)) break;
         throw err;
       }
 
@@ -57,11 +62,11 @@ export async function launchEventLoop<T, S extends SignalSource>(
               loopIntervalMs,
               sigSrc
             )
-          : withAbort(handleEvent(sigSrc, result.value), signalFrom(sigSrc)));
+          : withAbort(handleEvent(sigSrc, result.value), signal));
       } catch (err) {
         if (err === timeoutError) {
           // continue
-        } else if (err instanceof DOMException && err.name === "AbortError") {
+        } else if (isAbort(err)) {
           break loop; // Break the loop iff it is aborted from outside
         } else {
           throw err;
