@@ -36,10 +36,10 @@ export async function launchEventLoop<T, S extends SignalSource>(
   const yieldScheduler = new MacroTaskYielder(loopIntervalMs);
   const iterator = eventStream[Symbol.asyncIterator]();
   const signal = signalFrom(sigSrc);
-  // abort() takes any reason, NaN included, so an AbortError alone does not cover every abort.
+  // Only the reason of this signal means an abort: it can be any value, NaN included. An AbortError
+  // from elsewhere, such as a fetch that the handler cancelled itself, is a failure of the handler.
   const isAbort = (err: unknown) =>
-    (signal.aborted && Object.is(err, signal.reason)) ||
-    (err instanceof DOMException && err.name === "AbortError");
+    signal.aborted && Object.is(err, signal.reason);
 
   taskGroup.add(1);
 

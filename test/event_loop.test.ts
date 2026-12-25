@@ -2,6 +2,7 @@ import { describe, it, expect } from "@jest/globals";
 import { launchEventLoop } from "../src/event_loop";
 import { BoundedQueue } from "../src/bounded_queue";
 import { TaskGroup } from "../src/task_group";
+import { setTimeout as sleep } from "node:timers/promises";
 
 describe("launchEventLoop", () => {
   it("processes all events", async () => {
@@ -126,6 +127,57 @@ describe("launchEventLoop", () => {
     process.off("unhandledRejection", note);
     expect(unhandled).toEqual([]);
   });
+
+  for (const strictInterval of [false, true]) {
+    const mode = strictInterval ? "strict" : "not strict";
+
+    it(`fails on an AbortError that is not from its signal (${mode})`, async () => {
+      const queue = new BoundedQueue<number>(1);
+      queue.tryPush(1);
+      const loop = launchEventLoop(
+        new AbortController().signal,
+        new TaskGroup(),
+        queue,
+        async () => {
+          await sleep(1000, undefined, { signal: AbortSignal.abort() }); // Cancels its own work.
+        },
+        1000,
+        strictInterval
+      );
+      await expect(loop).rejects.toMatchObject({ name: "AbortError" });
+
+      queue.tryPush(2);
+      const domException = new DOMException("cancelled", "AbortError"); // What fetch throws.
+      const again = launchEventLoop(
+        new AbortController().signal,
+        new TaskGroup(),
+        queue,
+        () => Promise.reject(domException),
+        1000,
+        strictInterval
+      );
+      await expect(again).rejects.toBe(domException);
+    });
+
+    it(`ends quietly when its signal cancels the work of the handler (${mode})`, async () => {
+      const controller = new AbortController();
+      const queue = new BoundedQueue<number>(1);
+      queue.tryPush(1);
+      const loop = launchEventLoop(
+        controller.signal,
+        new TaskGroup(),
+        queue,
+        async (signal) => {
+          await sleep(1000, undefined, { signal }); // Throws an AbortError of its own making.
+        },
+        1000,
+        strictInterval
+      );
+      await sleep(5);
+      controller.abort(new Error("shutting down"));
+      await expect(loop).resolves.toBeUndefined();
+    });
+  }
 
   it("still fails on an error of the handler's own", async () => {
     const queue = new BoundedQueue<number>(1);

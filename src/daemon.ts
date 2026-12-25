@@ -28,8 +28,8 @@ export class Daemon<E, S extends SignalSource> {
   readonly tg: TaskGroup;
   readonly eventStream: BoundedQueue<E>;
   /** * Settles when the event loop has ended and the daemon accepts no more events: resolves after
-   * `close()` or an abort, rejects with the error that the handler threw. An `AbortError` ends the
-   * loop as an abort does, also when it comes from the handler's own work.
+   * `close()` or an abort, rejects with the error that the handler threw. An `AbortError` of
+   * the handler's own work is such an error; only the daemon's signal makes an abort.
    *
    * Attach a handler right after creating the daemon. A failure that nobody observes is an
    * unhandled rejection, so that it does not go unnoticed.

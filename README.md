@@ -113,8 +113,8 @@ daemon.done.catch((err) => {
 
 Attach the handler right after creating the daemon. A failure that nobody observes is an
 unhandled rejection, which ends a Node.js process by default. To keep the daemon going after a
-failed event, catch the error inside the handler. Do so for an `AbortError` of the handler's own
-as well, such as from a `fetch` it cancelled: it ends the daemon like an abort, and `done` resolves.
+failed event, catch the error inside the handler. That includes an `AbortError` of the handler's
+own, such as from a `fetch` it cancelled: only the daemon's own signal counts as an abort.
 
 #### ✅ Features
 
