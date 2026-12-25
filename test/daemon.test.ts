@@ -133,4 +133,21 @@ describe("Daemon", () => {
     await daemon.close();
     expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
   });
+
+  for (const when of ["before", "after"] as const) {
+    it(`accepts nothing right after an abort that came ${when} its creation`, async () => {
+      const controller = new AbortController();
+      const handled: number[] = [];
+      if (when === "before") controller.abort();
+      const daemon = new Daemon<number, AbortSignal>(controller.signal, async (_signal, event) => {
+        handled.push(event);
+      });
+      if (when === "after") controller.abort();
+
+      expect(daemon.tryPushEvent(1)).toBe(false); // Before the loop had a chance to end.
+      expect(await daemon.pushEvent(2)).toBe(false);
+      await daemon.tg.wait();
+      expect(handled).toEqual([]);
+    });
+  }
 });
