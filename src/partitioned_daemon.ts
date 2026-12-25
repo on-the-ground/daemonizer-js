@@ -28,6 +28,7 @@ import { nanoid } from "nanoid";
 export class PartitionedDaemon<E, S extends SignalSource> {
   readonly id = nanoid();
   private readonly partitions: Daemon<E, S>[];
+  private joined?: Promise<void>;
 
   constructor(
       partitionFactory: (partitionIndex: number) => Daemon<E, S>,
@@ -36,6 +37,21 @@ export class PartitionedDaemon<E, S extends SignalSource> {
       ) {
     if (partitionCount <= 0) throw new Error("partitionCount must be greater than 0");
     this.partitions = Array.from({ length: partitionCount }, (_, i) => partitionFactory(i));
+  }
+
+  /** * Settles like `done` of the partitions: resolves once all of them have ended, rejects as soon
+   * as the handler of one fails. The other partitions go on, and only the first failure shows here.
+   * To see every one, observe `done` of each Daemon in `partitionFactory`.
+   *
+   * Read it right after creating the daemon and attach a handler.
+   */
+  get done(): Promise<void> {
+    // Joined on the first read, not before: joining the partitions counts as observing them, which
+    // would hide a failure, or report it twice, for an owner who never reads this. Joined only once,
+    // because a later join would report the first partition that failed, not the first failure.
+    return (this.joined ??= Promise.all(
+      this.partitions.map((p) => p.done)
+    ).then(() => {}));
   }
 
   private partitionFor = (event: E): Daemon<E, S> => {
