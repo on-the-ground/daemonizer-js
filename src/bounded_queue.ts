@@ -6,21 +6,21 @@ export class ErrZeroCapacity extends Error {
 }
 export const errZeroCapacity = new ErrZeroCapacity();
 
-const Opening = Symbol("Opening");
-type Opening = typeof Opening;
-
 /** * A bounded queue that allows asynchronous producers and consumers to interact.
  * It supports pushing items, closing the queue, and iterating over the items.
  * If the queue is full, producers will wait until space is available or fail fast.
+ * Values come out in the order they were pushed, those that had to wait included.
  * If the queue is empty, consumers will wait until items are available.
  * If the queue is closed, consumers will receive a done signal.
  */
 export class BoundedQueue<T> implements AsyncIterable<T> {
   private readonly buffer: T[] = [];
   private readonly waitingConsumers: ((res: IteratorResult<T>) => void)[] = [];
-  private readonly waitingProducers: ((
-    res: Opening | PromiseLike<Opening>
-  ) => void)[] = [];
+  // Oldest first. Producers only wait while the buffer is full, so a value never gets ahead of theirs.
+  private readonly waitingProducers: {
+    value: T;
+    resolve: (accepted: boolean) => void;
+  }[] = [];
   private closed = false;
 
   constructor(private readonly capacity: number) {
@@ -54,22 +54,16 @@ export class BoundedQueue<T> implements AsyncIterable<T> {
    * Returns true if successful, false if the queue is closed.
    */
   push = async (value: T): Promise<boolean> => {
-    while (true) {
-      if (this.closed) return false;
-
-      if (this.tryPushInternal(value)) {
-        return true;
-      }
-
-      await new Promise<Opening>((resolve) => {
-        this.waitingProducers.push(resolve);
-      });
-    }
+    if (this.closed) return false;
+    if (this.tryPushInternal(value)) return true;
+    return new Promise<boolean>((resolve) => {
+      this.waitingProducers.push({ value, resolve });
+    });
   };
 
   /** * Closes the queue, signaling that no more items will be added.
    * All waiting consumers will be resolved with a done signal.
-   * Waiting producers will be resolved with an Opening signal.
+   * Waiting producers will be resolved with false.
    */
   close = () => {
     if (this.closed) return;
@@ -78,20 +72,22 @@ export class BoundedQueue<T> implements AsyncIterable<T> {
       resolve({ value: undefined, done: true });
     }
     this.waitingConsumers.length = 0;
-    for (const resolve of this.waitingProducers) {
-      resolve(Opening);
+    for (const { resolve } of this.waitingProducers) {
+      resolve(false);
     }
     this.waitingProducers.length = 0;
   };
 
   private nextInternal = (): Promise<IteratorResult<T>> => {
-    if (this.waitingProducers.length > 0) {
-      const resolve = this.waitingProducers.shift()!;
-      resolve(Opening);
-    }
-
     if (this.buffer.length > 0) {
-      return Promise.resolve({ value: this.buffer.shift()!, done: false });
+      const value = this.buffer.shift()!;
+      // Fill the room at once. Waking the producer to push again would let others in first.
+      const producer = this.waitingProducers.shift();
+      if (producer) {
+        this.buffer.push(producer.value);
+        producer.resolve(true);
+      }
+      return Promise.resolve({ value, done: false });
     }
 
     if (this.closed) {
