@@ -1,4 +1,5 @@
 import { describe, it, expect } from "@jest/globals";
+import { getEventListeners } from "node:events";
 import { BoundedQueue, errZeroCapacity } from "../src/bounded_queue";
 
 describe("BoundedQueue", () => {
@@ -90,5 +91,50 @@ describe("BoundedQueue", () => {
     expect(await Promise.all(waiting)).toEqual([false, false]);
     expect((await queue.next()).value).toBe("held");
     expect((await queue.next()).done).toBe(true);
+  });
+
+  describe("push with a signal", () => {
+    it("leaves the line on abort, and keeps the order of the others", async () => {
+      const queue = new BoundedQueue<string>(1);
+      queue.tryPush("a");
+      const controller = new AbortController();
+      const first = queue.push("b");
+      const cancelled = queue.push("cancelled", controller.signal);
+      const last = queue.push("c", new AbortController().signal);
+      controller.abort();
+      expect(await cancelled).toBe(false);
+
+      const taken = [await queue.next(), await queue.next(), await queue.next()];
+      expect(taken.map(({ value }) => value)).toEqual(["a", "b", "c"]);
+      expect([await first, await last]).toEqual([true, true]);
+      expect(queue.isEmpty).toBe(true);
+    });
+
+    it("refuses at once if the signal has already aborted, even with room", async () => {
+      const queue = new BoundedQueue<string>(1);
+      expect(await queue.push("a", AbortSignal.abort())).toBe(false);
+      expect(queue.isEmpty).toBe(true);
+    });
+
+    it("leaves a value alone once it is in the queue, and stops listening", async () => {
+      const queue = new BoundedQueue<string>(1);
+      const controller = new AbortController();
+      const pushes = ["a", "b"].map((value) => queue.push(value, controller.signal));
+      expect((await queue.next()).value).toBe("a");
+      expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+      controller.abort();
+      expect(await Promise.all(pushes)).toEqual([true, true]);
+      expect((await queue.next()).value).toBe("b");
+    });
+
+    it("stops listening when the queue closes", async () => {
+      const queue = new BoundedQueue<string>(1);
+      const controller = new AbortController();
+      queue.tryPush("a");
+      const waiting = queue.push("b", controller.signal);
+      queue.close();
+      expect(await waiting).toBe(false);
+      expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+    });
   });
 });

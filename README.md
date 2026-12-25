@@ -91,6 +91,9 @@ await daemon.pushEvent({ type: "log", content: "hello" });
 // Or push without waiting for queue space—returns false if full or closed
 const accepted = daemon.tryPushEvent({ type: "log", content: "hello" });
 
+// Or give up waiting after a second—returns false if there was no room by then
+await daemon.pushEvent({ type: "log", content: "hello" }, AbortSignal.timeout(1000));
+
 // Gracefully shut down when you're done
 await daemon.close();
 ```

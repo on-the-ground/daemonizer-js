@@ -46,7 +46,7 @@ export class Daemon<E, S extends SignalSource> {
       handleEvent,
       loopIntervalMs,
       strictInterval
-    );
+    ).finally(eventStream.close); // Nobody takes events any more, so let nobody wait to push one.
     this.eventStream = eventStream;
     this.tg = tg;
   }
@@ -61,12 +61,14 @@ export class Daemon<E, S extends SignalSource> {
   };
 
   /** * Pushes an event to the event stream.
-   * Returns true if the event was successfully pushed, false if the event handler is closed.
+   * Returns true if the event was successfully pushed, false if the event handler is closed
+   * or its loop has ended, or if `signal` aborts while the event waits for room.
    *
    * @param event - The event to push to the event stream.
+   * @param signal - Gives up waiting for room. Has no effect on an event already pushed.
    */
-  pushEvent = async (event: E): Promise<boolean> => {
-    return this.eventStream.push(event);
+  pushEvent = async (event: E, signal?: AbortSignal): Promise<boolean> => {
+    return this.eventStream.push(event, signal);
   };
 
   /** * Pushes an event to the event stream without waiting.

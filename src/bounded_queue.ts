@@ -17,10 +17,10 @@ export class BoundedQueue<T> implements AsyncIterable<T> {
   private readonly buffer: T[] = [];
   private readonly waitingConsumers: ((res: IteratorResult<T>) => void)[] = [];
   // Oldest first. Producers only wait while the buffer is full, so a value never gets ahead of theirs.
-  private readonly waitingProducers: {
+  private readonly waitingProducers = new Set<{
     value: T;
     resolve: (accepted: boolean) => void;
-  }[] = [];
+  }>();
   private closed = false;
 
   constructor(private readonly capacity: number) {
@@ -51,13 +51,28 @@ export class BoundedQueue<T> implements AsyncIterable<T> {
   };
 
   /** * Pushes a value into the queue, waiting if necessary until space is available.
-   * Returns true if successful, false if the queue is closed.
+   * Returns true if successful, false if the queue is closed or `signal` aborts first.
+   *
+   * @param signal - Gives up the wait: the value leaves the line at once and the queue keeps no
+   *   reference to it. Has no effect on a value already in the queue.
    */
-  push = async (value: T): Promise<boolean> => {
-    if (this.closed) return false;
+  push = async (value: T, signal?: AbortSignal): Promise<boolean> => {
+    if (this.closed || signal?.aborted) return false;
     if (this.tryPushInternal(value)) return true;
-    return new Promise<boolean>((resolve) => {
-      this.waitingProducers.push({ value, resolve });
+    return new Promise<boolean>((settle) => {
+      const giveUp = () => {
+        this.waitingProducers.delete(producer);
+        settle(false);
+      };
+      const producer = {
+        value,
+        resolve: (accepted: boolean) => {
+          signal?.removeEventListener("abort", giveUp);
+          settle(accepted);
+        },
+      };
+      this.waitingProducers.add(producer);
+      signal?.addEventListener("abort", giveUp, { once: true });
     });
   };
 
@@ -75,15 +90,16 @@ export class BoundedQueue<T> implements AsyncIterable<T> {
     for (const { resolve } of this.waitingProducers) {
       resolve(false);
     }
-    this.waitingProducers.length = 0;
+    this.waitingProducers.clear();
   };
 
   private nextInternal = (): Promise<IteratorResult<T>> => {
     if (this.buffer.length > 0) {
       const value = this.buffer.shift()!;
       // Fill the room at once. Waking the producer to push again would let others in first.
-      const producer = this.waitingProducers.shift();
+      const [producer] = this.waitingProducers;
       if (producer) {
+        this.waitingProducers.delete(producer);
         this.buffer.push(producer.value);
         producer.resolve(true);
       }

@@ -143,4 +143,18 @@ describe("PartitionedDaemon", () => {
                 )
         ).toThrow("partitionCount must be greater than 0");
     });
+
+  it("gives up a push to a full partition when its signal aborts", async () => {
+    const daemon = new PartitionedDaemon<number, AbortSignal>(
+      () => new Daemon(new AbortController().signal, () => new Promise<void>(() => {}), 1),
+      2,
+      (event) => event
+    );
+    expect(daemon.tryPushEvent(0)).toBe(true); // Being handled.
+    expect(daemon.tryPushEvent(2)).toBe(true); // In the buffer.
+    const controller = new AbortController();
+    const waiting = daemon.pushEvent(4, controller.signal);
+    controller.abort();
+    expect(await waiting).toBe(false);
+  });
 });

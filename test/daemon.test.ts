@@ -1,4 +1,5 @@
 import { describe, it, expect } from "@jest/globals";
+import { getEventListeners } from "node:events";
 import { Daemon } from "../src/daemon";
 
 describe("Daemon", () => {
@@ -62,5 +63,52 @@ describe("Daemon", () => {
     await daemon.close();
 
     expect(daemon.tryPushEvent(4)).toBe(false);
+  });
+
+  it("settles the pushes that wait for room, and turns later ones away, after an abort", async () => {
+    const controller = new AbortController();
+    const stuck = () => new Promise<void>(() => {});
+    const daemon = new Daemon<number, AbortSignal>(controller.signal, stuck, 1);
+    expect(daemon.tryPushEvent(1)).toBe(true); // Being handled.
+    expect(daemon.tryPushEvent(2)).toBe(true); // In the buffer.
+    const waiting = daemon.pushEvent(3);
+    controller.abort();
+    expect(await waiting).toBe(false);
+    expect(await daemon.pushEvent(4)).toBe(false);
+    expect(daemon.tryPushEvent(5)).toBe(false);
+    await daemon.close();
+  });
+
+  it("gives up a push when its own signal aborts, and goes on", async () => {
+    const handled: number[] = [];
+    let release = () => {};
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const daemon = new Daemon<number, AbortSignal>(
+      new AbortController().signal,
+      async (_signal, event) => {
+        await released;
+        handled.push(event);
+      },
+      1
+    );
+    daemon.tryPushEvent(1);
+    daemon.tryPushEvent(2);
+    const controller = new AbortController();
+    const cancelled = daemon.pushEvent(3, controller.signal);
+    const kept = daemon.pushEvent(4);
+    controller.abort();
+    expect(await cancelled).toBe(false);
+    release();
+    expect(await kept).toBe(true);
+    await daemon.close();
+    expect(handled).toEqual([1, 2, 4]);
+  });
+
+  it("leaves no listener on its signal per event with strictInterval", async () => {
+    const controller = new AbortController();
+    const daemon = new Daemon<number, AbortSignal>(controller.signal, async () => {}, 10, 1000, true);
+    for (let i = 0; i < 50; i++) await daemon.pushEvent(i);
+    await daemon.close();
+    expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
   });
 });
